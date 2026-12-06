@@ -1,6 +1,5 @@
 export const RESOURCE_SCALE = 100;
 export const STAGE_ROUND_COUNT = 25;
-export const ROUND_MONSTER_COUNT = 30;
 export const MONSTER_SPAWN_COUNT = 3;
 export const BOSS_SPAWN_COUNT = 1;
 export const MONSTER_ATTACK_RANGE = 170;
@@ -13,9 +12,10 @@ export const MONSTER_FORMATION_SHIFT_DURATION = 300;
 export const REBIRTH_UNLOCK_ROUND = 5;
 export const BASE_MONSTER_APPROACH_DURATION = 500;
 export const MIN_MONSTER_APPROACH_DURATION = 150;
+export const GAME_SPEEDS = [1, 2, 4];
 export const REALM_NAMES = [
-  '범인', '연기기', '축기기', '결단기', '원영기', '천인기',
-  '사축기', '합체기', '성반기', '개열기', '진선'
+  '범인', '연기기', '축기기', '금단기', '원영기', '화신기',
+  '연월기', '합체기', '성람기', '천허기', '진선'
 ];
 export const REALM_MULTIPLIERS = [1, 2, 4, 10, 25, 60, 160, 500, 1500, 5000, 10000];
 export const REALM_PROMOTION_ROUNDS = [2, 3, 4, 5, 7, 9, 12, 15, 19, 23];
@@ -109,12 +109,33 @@ export function formatNumberShort(value) {
   return `${sign}${compactText}${suffix}`;
 }
 
+export function getNextGameSpeed(currentSpeed) {
+  const currentIndex = GAME_SPEEDS.indexOf(currentSpeed);
+  if (currentIndex === -1) {
+    throw new RangeError(`Unsupported game speed: ${currentSpeed}`);
+  }
+  return GAME_SPEEDS[(currentIndex + 1) % GAME_SPEEDS.length];
+}
+
+export function getSpeedAdjustedDuration(durationMs, elapsedMs, speed) {
+  if (!Number.isFinite(durationMs) || durationMs < 0) {
+    throw new RangeError(`Invalid duration: ${durationMs}`);
+  }
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+    throw new RangeError(`Invalid elapsed time: ${elapsedMs}`);
+  }
+  if (!GAME_SPEEDS.includes(speed)) {
+    throw new RangeError(`Unsupported game speed: ${speed}`);
+  }
+  return durationMs + elapsedMs * speed;
+}
+
 function scaleResource(value) {
   return value * RESOURCE_SCALE;
 }
 
 export function getAtkCost(state) {
-  return scaleResource(10 * Math.pow(1.08, Math.max(0, state.atkLevel - 1)));
+  return 1000 * Math.pow(1.01, Math.max(0, state.atkLevel - 1));
 }
 
 export function getCritCost(state) {
@@ -122,11 +143,11 @@ export function getCritCost(state) {
 }
 
 export function getHealthCost(state) {
-  return scaleResource(10 * Math.pow(1.08, state.healthLevel));
+  return 1000 * Math.pow(1.01, state.healthLevel);
 }
 
 export function getRecoveryCost(state) {
-  return 1000 * Math.pow(1.08, state.recoveryLevel);
+  return 1000 * Math.pow(1.01, state.recoveryLevel);
 }
 
 export function getRecoveryAmount(state) {
@@ -267,19 +288,27 @@ export function getMonsterApproachDuration(state) {
   );
 }
 
-export function getMonsterMaxHp(stage, round, isBoss, realmIndex = 0) {
-  const realmMultiplier = getRealmMultiplier(realmIndex);
-  const stageGrowth = Math.pow(1.005, stage - 1);
-  const roundGrowth = Math.pow(1.005, round - 1);
-  const baseHp = Math.floor(10 * realmMultiplier * stageGrowth * roundGrowth);
-  const bossMultiplier = isBoss ? (round === STAGE_ROUND_COUNT ? 15 : 10) : 1;
+export function getAbsoluteRound(stage, round) {
+  if (!Number.isInteger(stage) || stage < 1) {
+    throw new RangeError(`Invalid stage: ${stage}`);
+  }
+  if (!Number.isInteger(round) || round < 1 || round > STAGE_ROUND_COUNT) {
+    throw new RangeError(`Invalid round: ${round}`);
+  }
+  return (stage - 1) * STAGE_ROUND_COUNT + round;
+}
+
+export function getMonsterMaxHp(stage, round, isBoss) {
+  const roundC = getAbsoluteRound(stage, round);
+  const baseHp = Math.floor(15 * Math.pow(1.1, roundC - 1));
+  const bossMultiplier = isBoss ? 10 : 1;
   return baseHp * bossMultiplier;
 }
 
 export function getMonsterAttackDamage(stage, round, isBoss) {
-  const baseDamage = 10 + (stage - 1) * 2 + round - 1;
-  const bossMultiplier = isBoss ? (round === STAGE_ROUND_COUNT ? 5 : 3) : 1;
-  return Math.floor(baseDamage * bossMultiplier * 0.3);
+  const roundC = getAbsoluteRound(stage, round);
+  const baseDamage = Math.floor(3 * Math.pow(1.1, roundC - 1));
+  return baseDamage * (isBoss ? 5 : 1);
 }
 
 export function getRealmPromotionRound(realmIndex) {
@@ -290,12 +319,11 @@ export function getRealmPromotionRound(realmIndex) {
 }
 
 export function getSpiritPowerReward(stage, round, isBoss, permSpiritPowerLevel) {
-  const stageGrowth = Math.pow(1.1, stage - 1);
-  const roundGrowth = Math.pow(1.02, Math.floor((round - 1) / 5));
-  const baseReward = 10 * stageGrowth * roundGrowth;
+  const roundC = getAbsoluteRound(stage, round);
+  const baseReward = 1000 * Math.pow(1.007, roundC - 1);
   const bossMultiplier = isBoss ? 5 : 1;
   const permBuff = 1 + permSpiritPowerLevel * 0.15;
-  return scaleResource(baseReward * bossMultiplier * permBuff);
+  return baseReward * bossMultiplier * permBuff;
 }
 
 export function getKarmaForRoundBoss() {
@@ -307,8 +335,7 @@ export function getProgressAfterMonsterDefeat(state) {
     const roundMonsterKills = state.roundMonsterKills + 1;
     return {
       ...state,
-      roundMonsterKills,
-      isBossStage: roundMonsterKills >= ROUND_MONSTER_COUNT
+      roundMonsterKills
     };
   }
 
@@ -322,6 +349,7 @@ export function getProgressAfterMonsterDefeat(state) {
     round: isFinalRound ? 1 : state.round + 1,
     roundMonsterKills: 0,
     isBossStage: false,
+    bossChallengePending: false,
     rebirthUnlocked: state.rebirthUnlocked || state.round >= REBIRTH_UNLOCK_ROUND,
     karma: state.karma + getKarmaForRoundBoss(),
     realmIndex: didPromote ? nextRealmIndex : state.realmIndex,
@@ -362,6 +390,7 @@ export function getRebirthResetState(state) {
     round: 1,
     roundMonsterKills: 0,
     isBossStage: false,
+    bossChallengePending: false,
     rebirthUnlocked: false,
     rebirthCount: state.rebirthCount + 1,
     realmIndex: 0,
@@ -383,6 +412,7 @@ export function getDeathRecoveryState(state) {
     currentHealth: state.baseHealth,
     round: 1,
     roundMonsterKills: 0,
-    isBossStage: false
+    isBossStage: false,
+    bossChallengePending: false
   };
 }

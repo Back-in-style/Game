@@ -18,6 +18,7 @@ export const gameState = {
   round: 1,
   roundMonsterKills: 0,
   isBossStage: false,
+  bossChallengePending: false,
   rebirthUnlocked: false,
   rebirthCount: 0,
   realmIndex: 0,

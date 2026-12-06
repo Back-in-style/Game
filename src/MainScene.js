@@ -8,13 +8,14 @@ import {
   getTechnique, getTechniqueUpgradeCost, getTechniqueEvolutionForRealm, getTechniqueEffectMultiplier,
   TECHNIQUES, MAX_TECHNIQUE_LEVEL,
   ARTIFACTS, ARTIFACT_TIERS, getArtifact, getArtifactBonuses, getArtifactDrop, getArtifactDropRate,
-  ROUND_MONSTER_COUNT, MONSTER_SPAWN_COUNT, BOSS_SPAWN_COUNT,
+  MONSTER_SPAWN_COUNT, BOSS_SPAWN_COUNT,
   MONSTER_ATTACK_RANGE, BOSS_MONSTER_ATTACK_RANGE, getMonsterFormationLaneIndexes,
   getMonsterFormationAssignments, getMonsterLaneX, getPlayerAttackRange,
   MONSTER_GROUP_ENTRY_OFFSET, MONSTER_GROUP_ENTRY_DURATION, MONSTER_FORMATION_SHIFT_DURATION,
+  GAME_SPEEDS, getNextGameSpeed, getSpeedAdjustedDuration,
   formatNumberShort,
   getFinalAtk, getFinalCritRate, getFinalCritDamage, getFinalMaxHealth, getFinalAtkSpeed,
-  getRealmPromotionRound, getMonsterApproachDuration, getMonsterMaxHp, getMonsterAttackDamage,
+  getAbsoluteRound, getRealmPromotionRound, getMonsterApproachDuration, getMonsterMaxHp, getMonsterAttackDamage,
   REALM_NAMES, REALM_MULTIPLIERS,
   getSpiritPowerReward, getProgressAfterMonsterDefeat, getRebirthResetState, getDeathRecoveryState
 } from './gameRules.js';
@@ -25,6 +26,8 @@ export default class MainScene extends Phaser.Scene {
   }
 
   create() {
+    this.gameSpeed = 1;
+    this.applyGameSpeed();
     this.add.rectangle(200, 140, 400, 280, 0x1e1e24);
     this.add.rectangle(200, 440, 400, 320, 0x2b2d42);
     const graphics = this.make.graphics({ x: 0, y: 0, add: false });
@@ -44,6 +47,12 @@ export default class MainScene extends Phaser.Scene {
     this.playerHealthText = this.add.text(20, 132, '', { fontSize: '12px', fill: '#ff8a80' });
     this.playerHealthBarBg = this.add.rectangle(155, 140, 225, 8, 0x555555).setOrigin(0, 0.5);
     this.playerHealthBar = this.add.rectangle(155, 140, 225, 8, 0x4caf50).setOrigin(0, 0.5);
+    this.roundKillsText = this.add.text(390, 40, '', {
+      fontSize: '11px',
+      fill: '#ffffff'
+    }).setOrigin(1, 0);
+    this.btnBossChallenge = this.button(200, 253, 150, 34, 0x9d0208, '보스 도전', 13);
+    this.btnBossChallenge.on('pointerdown', () => this.requestBossChallenge());
 
     this.player = this.add.rectangle(80, 200, 35, 35, 0x29b6f6);
     this.playerLabel = this.add.text(80, 170, '플레이어', { fontSize: '12px', fill: '#ffffff' }).setOrigin(0.5);
@@ -203,11 +212,21 @@ export default class MainScene extends Phaser.Scene {
       }).setOrigin(0.5)
     );
     this.devPanel.add(
-      this.add.text(200, 58, 'F2 또는 닫기로 돌아가기 · 변경값은 새로고침 시 초기화', {
+      this.add.text(200, 58, '조정값·미내보낸 기록은 새로고침 시 초기화', {
         fontSize: '10px',
         fill: '#b8b8c8'
       }).setOrigin(0.5)
     );
+    this.devPanel.add(
+      this.add.text(225, 73, '게임 배속', {
+        fontSize: '12px',
+        fill: '#d8d8e8'
+      }).setOrigin(0.5)
+    );
+    this.gameSpeedButton = this.button(340, 73, 100, 25, 0x3d405b, '', 11);
+    this.gameSpeedButton.on('pointerdown', () => this.cycleGameSpeed());
+    this.devPanel.add([this.gameSpeedButton, this.gameSpeedButton.label]);
+    this.updateGameSpeedButton();
 
     const closeButton = this.button(355, 30, 70, 28, 0x555555, '닫기', 11);
     closeButton.on('pointerdown', () => this.setDeveloperPanelOpen(false));
@@ -226,7 +245,7 @@ export default class MainScene extends Phaser.Scene {
       { key: 'atkSpeedLevel', label: '공격속도 Lv', step: 1, min: 0, max: 1000 },
       { key: 'moveSpeedLevel', label: '이동속도 Lv', step: 1, min: 0, max: 1000 }
     ].map((row, index) => {
-      const y = 105 + index * 37;
+      const y = 96 + index * 31;
       const label = this.add.text(35, y, row.label, {
         fontSize: '12px',
         fill: '#d8d8e8'
@@ -244,25 +263,254 @@ export default class MainScene extends Phaser.Scene {
       return { ...row, value };
     });
 
-    const healButton = this.button(110, 493, 160, 34, 0x2e7d32, '체력 회복', 12);
+    const healButton = this.button(110, 449, 160, 32, 0x2e7d32, '체력 회복', 12);
     healButton.on('pointerdown', () => {
       gameState.currentHealth = getFinalMaxHealth(gameState);
+      this.recordPlaytestEvent('developer_heal', {
+        currentHealth: gameState.currentHealth
+      });
       this.updateUI();
     });
-    const rebirthButton = this.button(290, 493, 180, 34, 0x6a1b9a, '', 11);
+    const rebirthButton = this.button(290, 449, 180, 32, 0x6a1b9a, '', 11);
     rebirthButton.on('pointerdown', () => {
       gameState.rebirthUnlocked = !gameState.rebirthUnlocked;
+      this.recordPlaytestEvent('developer_rebirth_toggle', {
+        rebirthUnlocked: gameState.rebirthUnlocked
+      });
       this.updateUI();
     });
-    const restartButton = this.button(200, 540, 340, 34, 0x3d405b, '현재 스테이지에서 전투 재시작', 12);
+    const restartButton = this.button(200, 486, 340, 30, 0x3d405b, '현재 스테이지에서 전투 재시작', 11);
     restartButton.on('pointerdown', () => this.restartTestCombat());
+
+    this.playtestRecordingStatus = this.add.text(200, 519, '', {
+      fontSize: '10px',
+      fill: '#b8b8c8',
+      align: 'center'
+    }).setOrigin(0.5);
+    const startRecordingButton = this.button(105, 546, 170, 30, 0x2e7d32, '기록 시작', 11);
+    startRecordingButton.on('pointerdown', () => this.startPlaytestRecording());
+    const stopRecordingButton = this.button(295, 546, 170, 30, 0x8e2424, '기록 중단', 11);
+    stopRecordingButton.on('pointerdown', () => this.stopPlaytestRecording());
+    const exportRecordingButton = this.button(200, 582, 360, 28, 0x3d405b, 'JSON 기록 내보내기', 11);
+    exportRecordingButton.on('pointerdown', () => this.exportPlaytestRecording());
     this.devPanel.add([
       healButton, healButton.label,
       rebirthButton, rebirthButton.label,
-      restartButton, restartButton.label
+      restartButton, restartButton.label,
+      this.playtestRecordingStatus,
+      startRecordingButton, startRecordingButton.label,
+      stopRecordingButton, stopRecordingButton.label,
+      exportRecordingButton, exportRecordingButton.label
     ]);
     this.devRebirthButton = rebirthButton;
+    this.startRecordingButton = startRecordingButton;
+    this.stopRecordingButton = stopRecordingButton;
+    this.exportRecordingButton = exportRecordingButton;
+    this.playtestRecording = null;
+    this.playtestRecordingActive = false;
+    this.nextRecordingSnapshotAt = 0;
+    this.updatePlaytestRecordingControls();
     this.updateDeveloperPanel();
+  }
+
+  getPlaytestSnapshot() {
+    return {
+      gameSpeed: this.gameSpeed,
+      stage: gameState.stage,
+      round: gameState.round,
+      roundC: getAbsoluteRound(gameState.stage, gameState.round),
+      roundMonsterKills: gameState.roundMonsterKills,
+      isBossStage: gameState.isBossStage,
+      bossChallengePending: gameState.bossChallengePending,
+      isPlayerAlive: gameState.isPlayerAlive,
+      currentHealth: gameState.currentHealth,
+      maxHealth: getFinalMaxHealth(gameState),
+      attack: getFinalAtk(gameState),
+      attackIntervalMs: getFinalAtkSpeed(gameState),
+      critRate: getFinalCritRate(gameState),
+      critDamage: getFinalCritDamage(gameState),
+      spiritPower: gameState.spiritPower,
+      karma: gameState.karma,
+      jade: gameState.jade,
+      atkLevel: gameState.atkLevel,
+      healthLevel: gameState.healthLevel,
+      recoveryLevel: gameState.recoveryLevel,
+      critRateLevel: gameState.critRateLevel,
+      critDamageLevel: gameState.critDamageLevel,
+      atkSpeedLevel: gameState.atkSpeedLevel,
+      moveSpeedLevel: gameState.moveSpeedLevel,
+      realm: REALM_NAMES[gameState.realmIndex],
+      realmIndex: gameState.realmIndex,
+      rebirthCount: gameState.rebirthCount,
+      rebirthUnlocked: gameState.rebirthUnlocked,
+      permAtkLevel: gameState.permAtkLevel,
+      permSpiritPowerLevel: gameState.permSpiritPowerLevel,
+      constitution: gameState.constitution,
+      technique: gameState.technique,
+      techniqueLevel: gameState.techniqueLevel,
+      techniqueEvolution: gameState.techniqueEvolution,
+      artifacts: [...gameState.artifacts],
+      activeMonsters: this.activeMonsters.map((monster) => ({
+        isBoss: monster.isBoss,
+        hp: monster.hp,
+        maxHp: monster.maxHp
+      }))
+    };
+  }
+
+  startPlaytestRecording() {
+    if (this.playtestRecordingActive) return;
+    if (
+      this.playtestRecording
+      && !confirm('이전 플레이 기록을 새 기록으로 바꿀까요? 아직 내보내지 않았다면 기존 기록은 사라집니다.')
+    ) return;
+
+    const startedAt = new Date();
+    this.playtestRecording = {
+      schemaVersion: 1,
+      gameVersion: gameState.version,
+      platform: 'web',
+      startedAt: startedAt.toISOString(),
+      stoppedAt: null,
+      durationMs: null,
+      wallDurationMs: null,
+      pausedDurationMs: 0,
+      environment: {
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio || 1
+      },
+      initialState: this.getPlaytestSnapshot(),
+      finalState: null,
+      speedAdjustedDurationMs: 0,
+      events: []
+    };
+    this.playtestRecordingActive = true;
+    this.playtestRecordingPauseStartedAt = startedAt.getTime();
+    this.playtestSpeedAdjustedElapsedMs = 0;
+    this.playtestSpeedAdjustedGameSpeed = this.gameSpeed;
+    for (const monster of this.activeMonsters) {
+      monster.spawnedAt = startedAt.getTime();
+      monster.recordingSpawnedElapsedMs = 0;
+      monster.firstDamagedAt = null;
+      monster.recordingFirstDamagedElapsedMs = null;
+      monster.damageReceived = 0;
+      monster.hitCount = 0;
+      monster.criticalHitCount = 0;
+      monster.healthRecovered = 0;
+    }
+    this.nextRecordingSnapshotAt = Date.now() + 10000;
+    this.recordPlaytestEvent('recording_started');
+    this.updatePlaytestRecordingControls();
+  }
+
+  stopPlaytestRecording() {
+    if (!this.playtestRecordingActive || !this.playtestRecording) return;
+    this.recordPlaytestEvent('recording_stopped');
+    const stoppedAt = Date.now();
+    if (this.playtestRecordingPauseStartedAt !== null) {
+      this.playtestRecording.pausedDurationMs += stoppedAt - this.playtestRecordingPauseStartedAt;
+      this.playtestRecordingPauseStartedAt = null;
+    }
+    this.playtestRecording.stoppedAt = new Date().toISOString();
+    this.playtestRecording.durationMs = this.getPlaytestElapsedMs(stoppedAt);
+    this.playtestRecording.wallDurationMs = stoppedAt - Date.parse(this.playtestRecording.startedAt);
+    this.advancePlaytestSpeedAdjustedDuration(stoppedAt);
+    this.playtestRecording.finalState = this.getPlaytestSnapshot();
+    this.playtestRecordingActive = false;
+    this.updatePlaytestRecordingControls();
+  }
+
+  getPlaytestElapsedMs(timestampMs = Date.now()) {
+    if (!this.playtestRecording) return 0;
+    const currentPauseDuration = this.playtestRecordingPauseStartedAt === null
+      ? 0
+      : timestampMs - this.playtestRecordingPauseStartedAt;
+    return Math.max(
+      0,
+      timestampMs - Date.parse(this.playtestRecording.startedAt)
+        - this.playtestRecording.pausedDurationMs
+        - currentPauseDuration
+    );
+  }
+
+  advancePlaytestSpeedAdjustedDuration(timestampMs = Date.now()) {
+    if (!this.playtestRecordingActive || !this.playtestRecording) return 0;
+    const activeElapsedMs = this.getPlaytestElapsedMs(timestampMs);
+    const previousElapsedMs = this.playtestSpeedAdjustedElapsedMs ?? activeElapsedMs;
+    const elapsedSincePreviousUpdate = Math.max(0, activeElapsedMs - previousElapsedMs);
+    this.playtestRecording.speedAdjustedDurationMs = getSpeedAdjustedDuration(
+      this.playtestRecording.speedAdjustedDurationMs,
+      elapsedSincePreviousUpdate,
+      this.playtestSpeedAdjustedGameSpeed ?? this.gameSpeed
+    );
+    this.playtestSpeedAdjustedElapsedMs = activeElapsedMs;
+    this.playtestSpeedAdjustedGameSpeed = this.gameSpeed;
+    return this.playtestRecording.speedAdjustedDurationMs;
+  }
+
+  getPlaytestSpeedAdjustedDurationMs(timestampMs = Date.now()) {
+    if (!this.playtestRecording) return 0;
+    if (!this.playtestRecordingActive) {
+      return this.playtestRecording.speedAdjustedDurationMs ?? 0;
+    }
+    const activeElapsedMs = this.getPlaytestElapsedMs(timestampMs);
+    const elapsedSincePreviousUpdate = Math.max(
+      0,
+      activeElapsedMs - (this.playtestSpeedAdjustedElapsedMs ?? activeElapsedMs)
+    );
+    return getSpeedAdjustedDuration(
+      this.playtestRecording.speedAdjustedDurationMs ?? 0,
+      elapsedSincePreviousUpdate,
+      this.playtestSpeedAdjustedGameSpeed ?? this.gameSpeed
+    );
+  }
+
+  recordPlaytestEvent(type, details = {}) {
+    if (!this.playtestRecordingActive || !this.playtestRecording) return;
+    const timestamp = new Date();
+    this.advancePlaytestSpeedAdjustedDuration(timestamp.getTime());
+    this.playtestRecording.events.push({
+      type,
+      timestamp: timestamp.toISOString(),
+      elapsedMs: this.getPlaytestElapsedMs(timestamp.getTime()),
+      speedAdjustedElapsedMs: this.getPlaytestSpeedAdjustedDurationMs(timestamp.getTime()),
+      gameSpeed: this.gameSpeed,
+      ...details
+    });
+    this.updatePlaytestRecordingControls();
+  }
+
+  updatePlaytestRecordingControls() {
+    if (!this.playtestRecordingStatus) return;
+    const eventCount = this.playtestRecording?.events.length ?? 0;
+    const status = this.playtestRecordingActive
+      ? `기록 중 · 이벤트 ${eventCount}개 · 10초 간격 스냅샷`
+      : this.playtestRecording
+        ? `기록 중단됨 · 이벤트 ${eventCount}개 · 내보낸 뒤 새 기록 시작`
+        : '기록 없음 · 시작하면 주요 전투/성장 이벤트와 상태를 수집';
+    this.playtestRecordingStatus.setText(status);
+    this.startRecordingButton.setFillStyle(this.playtestRecordingActive ? 0x555555 : 0x2e7d32);
+    this.stopRecordingButton.setFillStyle(this.playtestRecordingActive ? 0x8e2424 : 0x555555);
+    this.exportRecordingButton.setFillStyle(
+      this.playtestRecording && !this.playtestRecordingActive ? 0x3d405b : 0x555555
+    );
+  }
+
+  exportPlaytestRecording() {
+    if (!this.playtestRecording || this.playtestRecordingActive) return;
+    const json = JSON.stringify(this.playtestRecording, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const timestamp = this.playtestRecording.startedAt.replace(/[:.]/g, '-');
+    link.href = url;
+    link.download = `game-playtest-${timestamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.playtestRecordingStatus.setText('다운로드 요청 완료 · 파일을 확인하세요.');
   }
 
   toggleDeveloperPanel() {
@@ -270,9 +518,61 @@ export default class MainScene extends Phaser.Scene {
   }
 
   setDeveloperPanelOpen(isOpen) {
+    const wasOpen = Boolean(this.devPanelOpen);
+    const now = Date.now();
+    if (this.playtestRecordingActive && !wasOpen && isOpen) {
+      this.advancePlaytestSpeedAdjustedDuration(now);
+    }
     this.devPanelOpen = isOpen;
     this.devPanel.setVisible(isOpen);
+    if (this.playtestRecordingActive && wasOpen !== isOpen) {
+      if (isOpen) {
+        this.playtestRecordingPauseStartedAt = now;
+        this.recordPlaytestEvent('developer_panel_opened');
+      } else {
+        if (this.playtestRecordingPauseStartedAt !== null) {
+          this.playtestRecording.pausedDurationMs += now - this.playtestRecordingPauseStartedAt;
+        }
+        this.playtestRecordingPauseStartedAt = null;
+        this.nextRecordingSnapshotAt = now + 10000;
+        this.recordPlaytestEvent('developer_panel_closed');
+      }
+    }
     if (!isOpen) this.updateUI();
+  }
+
+  applyGameSpeed() {
+    this.time.timeScale = this.gameSpeed;
+    this.tweens.setGlobalTimeScale(this.gameSpeed);
+  }
+
+  updateGameSpeedButton() {
+    if (!this.gameSpeedButton) return;
+    this.gameSpeedButton.label.setText(`현재 ${this.gameSpeed}x · 변경`);
+    this.gameSpeedButton.setFillStyle(
+      this.gameSpeed === 1 ? 0x3d405b : this.gameSpeed === 2 ? 0x8a6d1d : 0x9d0208
+    );
+  }
+
+  cycleGameSpeed() {
+    this.setGameSpeed(getNextGameSpeed(this.gameSpeed));
+  }
+
+  setGameSpeed(speed) {
+    if (!GAME_SPEEDS.includes(speed)) {
+      throw new RangeError(`Unsupported game speed: ${speed}`);
+    }
+    if (speed === this.gameSpeed) return;
+
+    this.advancePlaytestSpeedAdjustedDuration();
+    const previousSpeed = this.gameSpeed;
+    this.gameSpeed = speed;
+    this.applyGameSpeed();
+    this.updateGameSpeedButton();
+    this.recordPlaytestEvent('game_speed_changed', {
+      previousGameSpeed: previousSpeed,
+      gameSpeed: speed
+    });
   }
 
   updateDeveloperPanel() {
@@ -292,11 +592,18 @@ export default class MainScene extends Phaser.Scene {
       row.max
     );
     if (nextValue === gameState[row.key]) return;
+    const previousValue = gameState[row.key];
     gameState[row.key] = nextValue;
+    this.recordPlaytestEvent('developer_adjustment', {
+      key: row.key,
+      previousValue,
+      value: nextValue
+    });
 
     if (row.key === 'stage' || row.key === 'round') {
       gameState.roundMonsterKills = 0;
       gameState.isBossStage = false;
+      gameState.bossChallengePending = false;
       this.restartTestCombat();
       return;
     }
@@ -310,6 +617,7 @@ export default class MainScene extends Phaser.Scene {
   }
 
   restartTestCombat() {
+    this.recordPlaytestEvent('developer_combat_restart');
     this.rebirthSelectionPending = false;
     this.pendingAutomaticRebirth = false;
     this.rebirthPausedCombat = false;
@@ -318,6 +626,7 @@ export default class MainScene extends Phaser.Scene {
     gameState.currentHealth = getFinalMaxHealth(gameState);
     gameState.roundMonsterKills = 0;
     gameState.isBossStage = false;
+    gameState.bossChallengePending = false;
     this.destroyCurrentMonster();
     this.startAutoAttackTimer();
     this.startStage();
@@ -331,8 +640,19 @@ export default class MainScene extends Phaser.Scene {
 
   purchaseUpgrade(cost, currency, level, button) {
     if (gameState[currency] < cost) return false;
+    const previousLevel = gameState[level];
+    const previousCurrency = gameState[currency];
     gameState[currency] -= cost;
     gameState[level] += 1;
+    this.recordPlaytestEvent('upgrade_purchased', {
+      upgrade: level,
+      currency,
+      cost,
+      previousCurrency,
+      currencyAfter: gameState[currency],
+      previousLevel,
+      level: gameState[level]
+    });
     this.updateUI();
     this.playBtnTween(button);
     return true;
@@ -361,6 +681,11 @@ export default class MainScene extends Phaser.Scene {
 
     gameState.karma -= cost;
     gameState.constitution = constitutionId;
+    this.recordPlaytestEvent('constitution_purchased', {
+      constitution: constitutionId,
+      cost,
+      karmaAfter: gameState.karma
+    });
     gameState.currentHealth = Math.min(gameState.currentHealth, getFinalMaxHealth(gameState));
     this.updateUI();
     this.playBtnTween(button);
@@ -374,6 +699,12 @@ export default class MainScene extends Phaser.Scene {
 
     gameState.spiritPower -= cost;
     gameState.techniqueLevel += 1;
+    this.recordPlaytestEvent('technique_upgraded', {
+      technique: gameState.technique,
+      level: gameState.techniqueLevel,
+      cost,
+      spiritPowerAfter: gameState.spiritPower
+    });
     this.updateUI();
     this.playBtnTween(this.btnTechniqueUpgrade);
     return true;
@@ -440,11 +771,22 @@ export default class MainScene extends Phaser.Scene {
   }
 
   update(_time, delta) {
-    if (gameState.isPlayerAlive) {
-      this.updatePlayerMovement(delta);
-      this.updateMonsterApproach(delta);
+    if (
+      this.playtestRecordingActive
+      && !this.devPanelOpen
+      && Date.now() >= this.nextRecordingSnapshotAt
+    ) {
+      this.recordPlaytestEvent('state_snapshot', { state: this.getPlaytestSnapshot() });
+      this.nextRecordingSnapshotAt = Date.now() + 10000;
     }
-    if (gameState.playerState === 'WALKING' && this.bgTile) this.bgTile.tilePositionX += 2.5;
+    if (gameState.isPlayerAlive) {
+      const scaledDelta = delta * this.gameSpeed;
+      this.updatePlayerMovement(scaledDelta);
+      this.updateMonsterApproach(scaledDelta);
+    }
+    if (gameState.playerState === 'WALKING' && this.bgTile) {
+      this.bgTile.tilePositionX += (2.5 * this.gameSpeed);
+    }
   }
 
   updatePlayerMovement() {
@@ -565,6 +907,14 @@ export default class MainScene extends Phaser.Scene {
     this.spawnTimer = null;
     this.destroyCurrentMonster();
     gameState.playerState = 'WALKING';
+    this.recordPlaytestEvent('stage_started', {
+      stage: gameState.stage,
+      round: gameState.round,
+      roundC: getAbsoluteRound(gameState.stage, gameState.round),
+      isBossStage: gameState.isBossStage,
+      roundMonsterKills: gameState.roundMonsterKills,
+      bossChallengePending: gameState.bossChallengePending
+    });
     this.spawnMonsterWithApproach();
     this.updateUI();
   }
@@ -611,6 +961,13 @@ export default class MainScene extends Phaser.Scene {
     gameState.techniqueChosenThisRebirth = true;
     gameState.techniqueLevel = 0;
     gameState.techniqueEvolution = getTechniqueEvolutionForRealm(gameState.realmIndex);
+    this.recordPlaytestEvent('rebirth_completed', {
+      technique: techniqueId,
+      techniqueCost: technique.cost,
+      rebirthCount: gameState.rebirthCount,
+      stage: gameState.stage,
+      round: gameState.round
+    });
     this.rebirthSelectionPending = false;
     this.pendingAutomaticRebirth = false;
     this.rebirthPausedCombat = false;
@@ -659,6 +1016,60 @@ export default class MainScene extends Phaser.Scene {
     this.currentMonster = null;
   }
 
+  requestBossChallenge() {
+    if (
+      !gameState.isPlayerAlive
+      || gameState.isBossStage
+      || gameState.bossChallengePending
+      || this.rebirthSelectionPending
+    ) return;
+
+    gameState.bossChallengePending = true;
+    this.recordPlaytestEvent('boss_challenge_requested', {
+      stage: gameState.stage,
+      round: gameState.round,
+      roundMonsterKills: gameState.roundMonsterKills,
+      activeMonsterCount: this.activeMonsters.length
+    });
+    this.updateUI();
+
+    if (this.activeMonsters.length === 0) this.startRequestedBossStage();
+  }
+
+  startRequestedBossStage() {
+    if (
+      !gameState.isPlayerAlive
+      || !gameState.bossChallengePending
+      || gameState.isBossStage
+      || this.activeMonsters.length > 0
+    ) return;
+
+    this.spawnTimer?.remove(false);
+    this.spawnTimer = null;
+    gameState.bossChallengePending = false;
+    gameState.isBossStage = true;
+    this.recordPlaytestEvent('boss_challenge_started', {
+      stage: gameState.stage,
+      round: gameState.round,
+      roundMonsterKills: gameState.roundMonsterKills
+    });
+    this.startStage();
+  }
+
+  updateBossChallengeButton() {
+    const visible = gameState.isPlayerAlive
+      && !gameState.isBossStage
+      && !this.rebirthSelectionPending;
+    this.btnBossChallenge.setVisible(visible);
+    this.btnBossChallenge.label.setVisible(visible);
+    this.btnBossChallenge.label.setText(
+      gameState.bossChallengePending ? '보스 준비 중' : '보스 도전'
+    );
+    this.btnBossChallenge.setFillStyle(
+      gameState.bossChallengePending ? 0x555555 : 0x9d0208
+    );
+  }
+
   startAutoAttackTimer() {
     this.attackTimer?.remove(false);
     this.attackTimer = this.time.addEvent({ delay: getFinalAtkSpeed(gameState), callback: this.autoAttack, callbackScope: this, loop: true });
@@ -673,7 +1084,8 @@ export default class MainScene extends Phaser.Scene {
     gameState.playerState = 'WALKING';
     const isBoss = gameState.isBossStage;
     const isFinalBoss = isBoss && gameState.round === 25;
-    const hp = getMonsterMaxHp(gameState.stage, gameState.round, isBoss, gameState.realmIndex);
+    const hp = getMonsterMaxHp(gameState.stage, gameState.round, isBoss);
+    const attackDamage = getMonsterAttackDamage(gameState.stage, gameState.round, isBoss);
     const size = isBoss ? (isFinalBoss ? 72 : 60) : 40;
     const color = isBoss ? (isFinalBoss ? 0x6a040f : 0x9d0208) : 0xef233c;
 
@@ -695,6 +1107,16 @@ export default class MainScene extends Phaser.Scene {
       const monster = {
         sprite, hp, maxHp: hp, hpText,
         isBoss, isApproaching: false, spawnIndex,
+        spawnedAt: Date.now(),
+        firstDamagedAt: null,
+        recordingSpawnedElapsedMs: this.playtestRecordingActive
+          ? this.getPlaytestElapsedMs()
+          : null,
+        recordingFirstDamagedElapsedMs: null,
+        damageReceived: 0,
+        hitCount: 0,
+        criticalHitCount: 0,
+        healthRecovered: 0,
         groupIndex,
         laneIndex,
         targetX: laneX,
@@ -721,7 +1143,7 @@ export default class MainScene extends Phaser.Scene {
           if (!nearestMonster || nearestMonster !== monster) return;
           const distance = Math.abs(this.player.x - monster.sprite.x);
           if (distance <= monster.attackRange) {
-            this.damagePlayer(getMonsterAttackDamage(gameState.stage, gameState.round, isBoss));
+            this.damagePlayer(attackDamage);
           }
         },
         callbackScope: this,
@@ -731,6 +1153,15 @@ export default class MainScene extends Phaser.Scene {
       this.moveMonsterToLane(monster, MONSTER_GROUP_ENTRY_DURATION);
     });
     this.spawnGroupOffset = groupIndex;
+    this.recordPlaytestEvent('monster_group_spawned', {
+      stage: gameState.stage,
+      round: gameState.round,
+      roundC: getAbsoluteRound(gameState.stage, gameState.round),
+      isBoss,
+      monsterCount: spawnLaneIndexes.length,
+      monsterMaxHp: hp,
+      monsterAttackDamage: attackDamage
+    });
     this.reflowMonsterFormation();
     this.currentMonster = this.syncCurrentMonster();
   }
@@ -762,12 +1193,32 @@ export default class MainScene extends Phaser.Scene {
   }
 
   damageMonster(monster, amount, isCrit) {
-    if (this.devPanelOpen || !monster || monster.hp <= 0 || !gameState.isPlayerAlive) return;
+    if (
+      this.devPanelOpen
+      || !monster
+      || !this.activeMonsters.includes(monster)
+      || !monster.sprite?.active
+      || !monster.hpText?.active
+      || monster.hp <= 0
+      || !gameState.isPlayerAlive
+    ) return;
+    const now = Date.now();
+    if (monster.firstDamagedAt === null) {
+      monster.firstDamagedAt = now;
+      monster.recordingFirstDamagedElapsedMs = this.playtestRecordingActive
+        ? this.getPlaytestElapsedMs(now)
+        : null;
+    }
+    const healthBeforeRecovery = gameState.currentHealth;
+    monster.damageReceived += amount;
+    monster.hitCount += 1;
+    if (isCrit) monster.criticalHitCount += 1;
     monster.hp -= amount;
     gameState.currentHealth = Math.min(
       getFinalMaxHealth(gameState),
       gameState.currentHealth + getRecoveryAmount(gameState)
     );
+    monster.healthRecovered += gameState.currentHealth - healthBeforeRecovery;
     const dmgText = this.add.text(
       monster.sprite.x + Math.floor(Math.random() * 20 - 10), 170,
       isCrit ? `💥 ${amount}!` : `-${amount}`,
@@ -781,15 +1232,29 @@ export default class MainScene extends Phaser.Scene {
 
   damagePlayer(amount) {
     if (this.devPanelOpen || !gameState.isPlayerAlive) return;
+    const healthBefore = gameState.currentHealth;
     gameState.currentHealth = Math.max(0, gameState.currentHealth - amount);
+    this.recordPlaytestEvent('player_damaged', {
+      amount,
+      healthBefore,
+      healthAfter: gameState.currentHealth,
+      stage: gameState.stage,
+      round: gameState.round
+    });
     this.updateUI();
     if (gameState.currentHealth === 0) this.handlePlayerDeath();
   }
 
   handlePlayerDeath() {
     if (!gameState.isPlayerAlive) return;
+    this.recordPlaytestEvent('player_died', {
+      stage: gameState.stage,
+      round: gameState.round,
+      rebirthUnlocked: gameState.rebirthUnlocked
+    });
     gameState.isPlayerAlive = false;
     gameState.playerState = 'DEAD';
+    gameState.bossChallengePending = false;
     this.attackTimer?.remove(false);
     this.attackTimer = null;
     this.spawnTimer?.remove(false);
@@ -826,6 +1291,36 @@ export default class MainScene extends Phaser.Scene {
 
   killMonster(monster) {
     if (!monster || !this.activeMonsters.includes(monster)) return;
+    const progressBefore = {
+      stage: gameState.stage,
+      round: gameState.round,
+      roundMonsterKills: gameState.roundMonsterKills,
+      isBossStage: gameState.isBossStage,
+      realmIndex: gameState.realmIndex
+    };
+    const defeatedAt = Date.now();
+    const defeatedElapsedMs = this.playtestRecordingActive
+      ? this.getPlaytestElapsedMs(defeatedAt)
+      : null;
+    const damageSummary = {
+      spawnedAt: monster.spawnedAt,
+      firstDamagedAt: monster.firstDamagedAt,
+      defeatedAt,
+      spawnToDefeatMs: monster.recordingSpawnedElapsedMs === null
+        || defeatedElapsedMs === null
+        ? null
+        : defeatedElapsedMs - monster.recordingSpawnedElapsedMs,
+      firstHitToDefeatMs: monster.recordingFirstDamagedElapsedMs === null
+        || defeatedElapsedMs === null
+        ? null
+        : defeatedElapsedMs - monster.recordingFirstDamagedElapsedMs,
+      recordingSpawnedElapsedMs: monster.recordingSpawnedElapsedMs,
+      recordingFirstDamagedElapsedMs: monster.recordingFirstDamagedElapsedMs,
+      totalDamage: monster.damageReceived,
+      hitCount: monster.hitCount,
+      criticalHitCount: monster.criticalHitCount,
+      healthRecovered: monster.healthRecovered
+    };
     monster.attackTimer?.remove(false);
     this.monsterAttackTimers = this.monsterAttackTimers.filter((timer) => timer !== monster.attackTimer);
     monster.attackTimer = null;
@@ -834,27 +1329,61 @@ export default class MainScene extends Phaser.Scene {
     monster.hpText?.destroy();
     this.activeMonsters = this.activeMonsters.filter((activeMonster) => activeMonster !== monster);
     this.reflowMonsterFormation();
-    gameState.spiritPower += getSpiritPowerReward(
+    const spiritPowerBefore = gameState.spiritPower;
+    const spiritPowerReward = getSpiritPowerReward(
       gameState.stage,
       gameState.round,
       monster.isBoss,
       gameState.permSpiritPowerLevel
     );
+    gameState.spiritPower += spiritPowerReward;
     const droppedArtifact = getArtifactDrop(monster.isBoss);
     if (droppedArtifact) {
       gameState.artifacts.push(droppedArtifact);
+      this.recordPlaytestEvent('artifact_dropped', {
+        artifact: droppedArtifact,
+        isBoss: monster.isBoss
+      });
       this.showCombatNotice(`법보 획득: ${getArtifact(droppedArtifact).name}`);
     }
     Object.assign(gameState, getProgressAfterMonsterDefeat(gameState));
+    this.recordPlaytestEvent('monster_defeated', {
+      stage: progressBefore.stage,
+      round: progressBefore.round,
+      isBoss: monster.isBoss,
+      progressBefore,
+      progressAfter: {
+        stage: gameState.stage,
+        round: gameState.round,
+        roundMonsterKills: gameState.roundMonsterKills,
+        isBossStage: gameState.isBossStage,
+        bossChallengePending: gameState.bossChallengePending,
+        realmIndex: gameState.realmIndex
+      },
+      rebirthUnlocked: gameState.rebirthUnlocked,
+      spiritPowerReward,
+      spiritPowerBefore,
+      spiritPowerAfter: gameState.spiritPower,
+      karma: gameState.karma,
+      ...damageSummary
+    });
     this.currentMonster = this.syncCurrentMonster();
     if (gameState.isBossStage || monster.isBoss) {
       this.startStage();
     } else {
       this.updateUI();
       if (!this.activeMonsters.length) {
+        if (gameState.bossChallengePending) {
+          this.startRequestedBossStage();
+          return;
+        }
         this.spawnTimer = this.time.delayedCall(200, () => {
           this.spawnTimer = null;
-          if (gameState.isPlayerAlive && this.activeMonsters.length === 0) {
+          if (
+            gameState.isPlayerAlive
+            && !gameState.bossChallengePending
+            && this.activeMonsters.length === 0
+          ) {
             this.spawnMonsterWithApproach();
           }
         });
@@ -867,8 +1396,12 @@ export default class MainScene extends Phaser.Scene {
       const bossTitle = gameState.round === 25 ? 'FINAL BOSS' : 'ROUND BOSS';
       this.stageText.setText(`STAGE ${gameState.stage} · ROUND ${gameState.round}/25 [${bossTitle}]`);
     } else {
-      this.stageText.setText(`STAGE ${gameState.stage} · ROUND ${gameState.round}/25 (${gameState.roundMonsterKills}/${ROUND_MONSTER_COUNT})`);
+      this.stageText.setText(`STAGE ${gameState.stage} · ROUND ${gameState.round}/25`);
     }
+    this.roundKillsText.setText(
+      `일반 처치: ${formatNumberShort(gameState.roundMonsterKills)}`
+    );
+    this.updateBossChallengeButton();
     this.spiritPowerText.setText(`영력: ${formatNumberShort(gameState.spiritPower)}`);
     this.karmaText.setText(`업: ${formatNumberShort(gameState.karma)}`);
     this.atkText.setText(`공격력: ${getFinalAtk(gameState)} (일반 Lv.${gameState.atkLevel} / 영구 +${gameState.permAtkLevel * 10}%)`);
@@ -994,7 +1527,7 @@ export default class MainScene extends Phaser.Scene {
     if (technique.healthPerLevel) {
       effect.push(`최대 체력 +${(technique.healthPerLevel * gameState.techniqueLevel * evolutionMultiplier * 100).toFixed(0)}%`);
     }
-    const evolutionNames = ['결단기', '사축기', '진선'];
+    const evolutionNames = ['금단기', '연월기', '진선'];
     const nextEvolution = evolutionNames[gameState.techniqueEvolution];
     this.techniqueInfo.setText(
       `현재 공법: ${technique.name} · Lv.${gameState.techniqueLevel}/${MAX_TECHNIQUE_LEVEL}\n` +
